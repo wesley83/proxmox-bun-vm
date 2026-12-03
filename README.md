@@ -1,24 +1,24 @@
-# 📦 **proxmox-bun-vm**
+# proxmox-bun-vm
 ### _Automatic Bun-Ready Ubuntu VM Installer for Proxmox VE_
 Created by **Wesley Faulkner**
 
 ---
 
-## 🚀 Overview
+## Overview
 
 `proxmox-bun-vm` is a one-command installer that creates a fully configured **Ubuntu VM** on **Proxmox VE** and automatically installs:
 
-- ⚡ **Bun** (JavaScript runtime)
-- 🔐 SSH access for a customizable user (default: `developer`)
-- 📦 Cloud-init provisioning
-- 🖧 Network configuration via DHCP
-- 📝 Logging and error handling
+- **Bun** (JavaScript runtime)
+- SSH access for a customizable user (default: `developer`)
+- Cloud-init provisioning
+- Network configuration via DHCP
+- Logging and error handling
 
 **No template VM required** — the script downloads the official Ubuntu Cloud Image and builds everything from scratch, just like the official Proxmox community scripts.
 
 ---
 
-## 🧩 One-liner Install
+## One-liner Install
 
 Run this directly on any **Proxmox VE node** as **root**:
 
@@ -37,25 +37,25 @@ The script will:
 
 ---
 
-## ✨ Features
+## Features
 
-- 🚫 **No prerequisites** — no cloud-init template required  
-- 🧠 **Auto-detects storage**, network bridge, available VMID  
-- 🔑 **Injects your SSH key** from `/root/.ssh`  
-- 📦 **Cloud-init provisioning** (user, packages, Bun install)  
-- 🖥️ **Auto IP detection** (via the QEMU Guest Agent) for quick SSH access  
-- 🔒 **Verified image** (SHA256 check) and **hashed password** in cloud-init  
-- 🧹 **Cleanup and rollback** on error  
-- 🎨 **Beautiful CLI banner** with version + repo link  
-- 📝 Logs everything to: `/var/log/bun-vm-<VMID>.log`  
+- **No prerequisites** — no cloud-init template required  
+- **Auto-detects storage**, network bridge, available VMID  
+- **Injects your SSH key** from `/root/.ssh`  
+- **Cloud-init provisioning** (user, packages, Bun install)  
+- **Auto IP detection** (via the QEMU Guest Agent) for quick SSH access  
+- **Verified image** (SHA256 check) and **hashed password** in cloud-init  
+- **Cleanup and rollback** on error  
+- **Beautiful CLI banner** with version + repo link  
+- Logs everything to: `/var/log/bun-vm-<VMID>.log`  
 
 ---
 
-## 🧰 Requirements
+## Requirements
 
 | Requirement | Description |
 |------------|-------------|
-| Proxmox VE 7/8/9 | Runs directly on a node (not inside a VM) — see [Supported Proxmox VE Versions](#-supported-proxmox-ve-versions) below |
+| Proxmox VE 9 (8 works, EOL) | Runs directly on a node (not inside a VM) — see [Supported Proxmox VE Versions](#supported-proxmox-ve-versions) below |
 | Snippet storage | A storage (usually `local`) with **Snippets** enabled *(once only)* |
 | SSH key | Must exist in `/root/.ssh/id_ed25519.pub` or `id_rsa.pub` (or any `.pub` file with one key per line) |
 | `curl`, `qemu-img`, `sha256sum`, `openssl` | Pre-installed on Proxmox; verified by the script |
@@ -65,9 +65,9 @@ The script will:
 
 | Version | Status | Notes |
 |---------|--------|-------|
-| **PVE 8.x** | ✅ **Recommended** | Current stable; all `qm` flags used are first-class documented syntax. |
-| **PVE 9.x** | ✅ Supported | Forward-compatible. The script uses only currently-documented `qm(1)` flags, with no deprecated syntax in play. |
-| **PVE 7.x** | ⚠️ Works (EOL) | Supported by the script, but PVE 7 reached end-of-life in mid-2024. Fine for labs; not recommended for new production deployments. |
+| **PVE 9.x** (9.3 current, Debian 13) | Recommended | Current release line. All `qm` commands and flags used are documented in `qm(1)`. |
+| **PVE 8.x** | Works (EOL) | Reached end of life in mid-2026. Fine for labs; upgrade to 9.x for anything long-lived. |
+| **PVE 7.x** | Best effort (EOL) | End of life since mid-2024. Untested with v1.4.0. |
 
 The script performs **no runtime `pveversion` check** — it relies solely on the stability of the `qm`, `pvesm`, and `pvesh` CLIs. Any PVE release that ships those CLIs at the documented `qm(1)`/`pvesm(1)`/`pvesh(1)` man-page level should work.
 
@@ -78,7 +78,7 @@ Proxmox GUI →
 
 ---
 
-## ⚙️ Optional Flags
+## Optional Flags
 
 You can customize the VM with flags:
 
@@ -101,7 +101,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/wesley83/proxmox-bun-vm/
 
 ---
 
-## 🔐 Default VM Configuration
+## Default VM Configuration
 
 | Setting | Value |
 |---------|--------|
@@ -109,7 +109,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/wesley83/proxmox-bun-vm/
 | User | `developer` (customizable via `--user`) |
 | Auth | Your root SSH public key (SSH); random initial password shown once on the terminal (never written to the log; only its hash is stored in the cloud-init snippet), must be changed on first login |
 | Network | DHCP via `vmbr0` (or first available bridge) |
-| CPU | `host` (see [Known Limitations](#-known-limitations)) |
+| CPU | `host` (see [Known Limitations](#known-limitations)) |
 | Machine | `q35` |
 | QEMU Guest Agent | Installed and started inside the VM (`qemu-guest-agent`) plus host-side `--agent enabled=1,fstrim_cloned_disks=1` — used for IP detection and for confirming the Bun install (no SSH from the host needed) |
 | Bun Install | Performed via cloud-init (`runcmd`) |
@@ -128,7 +128,7 @@ bun --version
 
 ---
 
-## ✅ Post-Install Verification
+## Post-Install Verification
 
 Run these checks **on the Proxmox node** after the script finishes to confirm a clean deployment:
 
@@ -137,13 +137,13 @@ Run these checks **on the Proxmox node** after the script finishes to confirm a 
 qm status <VMID>
 
 # 2. Cloud-init has consumed the config (empty pending list = cloud-init has run;
-#    a non-empty diff means cloud-init hasn't processed the latest user-data yet)
+# a non-empty diff means cloud-init hasn't processed the latest user-data yet)
 qm cloudinit pending <VMID> | tail -n +2
 
 # 3. SSH works (replace <vm-ip> with the detected IP, or read it from the VM console)
-#    Note: bun lives at ~/.bun/bin/bun. The /etc/profile.d/bun.sh entry only
-#    fires in login shells; for non-interactive SSH use the full path.
-#    <username> is the value you passed to --user, or `developer` by default.
+# Note: bun lives at ~/.bun/bin/bun. The /etc/profile.d/bun.sh entry only
+# fires in login shells; for non-interactive SSH use the full path.
+# <username> is the value you passed to --user, or `developer` by default.
 ssh -o StrictHostKeyChecking=no -o ConnectTimeout=5 <username>@<vm-ip> 'whoami && ~/.bun/bin/bun --version'
 ```
 
@@ -158,14 +158,14 @@ If `bun --version` is missing from the output, Bun's `runcmd` hasn't run yet —
 
 ---
 
-## 🐞 Troubleshooting
+## Troubleshooting
 
-### ❗ "Storage 'local' does not support snippets"
+### "Storage 'local' does not support snippets"
 Enable snippets:
 
 > Datacenter → Storage → local → Edit → Check `Snippets`
 
-### ❗ "Could not detect VM IP"
+### "Could not detect VM IP"
 The script tries two methods in parallel:
 
 1. **QEMU Guest Agent** (`qm guest cmd <vmid> network-get-interfaces`) — queries the IP directly from inside the VM (needs `qemu-guest-agent` installed and running, and `python3` on the node)
@@ -178,7 +178,7 @@ Both are polled for **up to 5 minutes** (60 attempts × 5s), together with the B
 
 The script also checks the Bun install through the guest agent. The summary shows `Bun install : OK`, `FAIL` or `PENDING`; `PENDING` means the agent never answered or cloud-init was still running, not necessarily that Bun is missing.
 
-### ❗ "Permission denied (publickey)" on SSH
+### "Permission denied (publickey)" on SSH
 The VM was created but your key isn't accepted. This means cloud-init either
 didn't finish, or the custom `user-data` didn't ship your key. Inside the VM
 console (Proxmox GUI → VM → Console) log in as `<username>` (default: `developer`) with the initial
@@ -194,7 +194,7 @@ If `ssh_authorized_keys` is empty or missing, your key wasn't embedded — verif
 `/root/.ssh/id_ed25519.pub` (or `id_rsa.pub`) exists on the Proxmox node and
 re-run the script with a fresh VMID.
 
-### ❗ "bun: command not found" inside the VM
+### "bun: command not found" inside the VM
 First, check whether the Bun install succeeded or failed:
 
 ```bash
@@ -211,7 +211,7 @@ session), bun isn't on `$PATH` yet. Either run `source /etc/profile.d/bun.sh`
 or open a login shell with `bash -l`. For non-interactive commands over SSH,
 use the absolute path: `~/.bun/bin/bun`.
 
-### ❗ Script aborted, VM auto-deleted
+### Script aborted, VM auto-deleted
 If something goes wrong, the script automatically:
 
 - Stops the VM  
@@ -228,9 +228,9 @@ Check the log file:
 
 ---
 
-## ⚠️ Known Limitations
+## Known Limitations
 
-### 🚫 Live migration disabled (`--cpu host`)
+### Live migration disabled (`--cpu host`)
 
 The script creates VMs with `--cpu host`, which passes the **full host CPU
 feature set** through to the guest. This gives the best performance but
@@ -248,14 +248,14 @@ qm set <VMID> --cpu kvm64
 Or edit `bun-vm.sh` and remove the `--cpu host` line from the `qm create`
 command before re-running.
 
-### 🖥️ amd64 only
+### amd64 only
 
 The Ubuntu cloud image URL is hard-coded to `amd64`. ARM hosts (e.g.,
 `local-zfs` on Apple Silicon clusters, or Ampere Altra) will fail at the
 `curl` step. Edit `bun-vm.sh` and change `-server-cloudimg-amd64.img`
 to `-server-cloudimg-arm64.img` for ARM.
 
-### 🔄 Latest LTS is auto-detected (with fallback)
+### Latest LTS is auto-detected (with fallback)
 
 By default the script queries Launchpad's API for the current latest active
 Ubuntu LTS codename and uses that. If the query fails (no `python3`, no
@@ -266,13 +266,13 @@ air-gapped environments or when you want a non-LTS release.
 Only released series (Launchpad status *Current Stable Release* or *Supported*)
 are considered, so an in-development LTS is never picked automatically.
 
-### 🧹 No automatic VM teardown
+### No automatic VM teardown
 
 The script cleans up after itself on **failure** (auto-destroys the VM) but
 not after a **successful** run. To free storage, see the teardown command in
-[Useful Commands](#-useful-commands).
+[Useful Commands](#useful-commands).
 
-### 🔌 VM does not auto-start on host reboot
+### VM does not auto-start on host reboot
 
 The script creates VMs with `--onboot 0` (off). After a Proxmox host reboot,
 you'll need to start the VM manually. To change this on an existing VM:
@@ -286,7 +286,7 @@ reboot is rarely what you want.
 
 ---
 
-## 🛠️ Useful Commands
+## Useful Commands
 
 Run these on the **Proxmox node** to manage the VM after creation:
 
@@ -337,7 +337,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/wesley83/proxmox-bun-vm/
 
 ---
 
-## 🔐 Security Notes
+## Security Notes
 
 - The initial console password is printed once to your terminal; only its SHA-512 hash is stored in the cloud-init snippet.
 - The Ubuntu cloud image is verified against Ubuntu's published `SHA256SUMS`.
@@ -345,13 +345,13 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/wesley83/proxmox-bun-vm/
 
 ---
 
-## 📝 Changelog
+## Changelog
 
 See [CHANGELOG.md](./CHANGELOG.md) and the [GitHub releases](https://github.com/wesley83/proxmox-bun-vm/releases).
 
 ---
 
-## 👤 Author
+## Author
 
 Created by: **Wesley Faulkner**  
 GitHub: https://github.com/wesley83  
@@ -359,7 +359,7 @@ Project: https://github.com/wesley83/proxmox-bun-vm
 
 ---
 
-## 📄 License
+## License
 
 MIT License — feel free to fork, modify, and contribute.
 
