@@ -67,7 +67,7 @@ The script will:
 |---------|--------|-------|
 | **PVE 9.x** (9.3 current, Debian 13) | Recommended | Current release line. All `qm` commands and flags used are documented in `qm(1)`. |
 | **PVE 8.x** | Works (EOL) | Reached end of life in mid-2026. Fine for labs; upgrade to 9.x for anything long-lived. |
-| **PVE 7.x** | Best effort (EOL) | End of life since mid-2024. Untested with v1.4.0. |
+| **PVE 7.x** | Best effort (EOL) | End of life since mid-2024. Untested with v1.4.x. |
 
 The script performs **no runtime `pveversion` check** — it relies solely on the stability of the `qm`, `pvesm`, and `pvesh` CLIs. Any PVE release that ships those CLIs at the documented `qm(1)`/`pvesm(1)`/`pvesh(1)` man-page level should work.
 
@@ -341,7 +341,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/wesley83/proxmox-bun-vm/
 
 - The initial console password is printed once to your terminal; only its SHA-512 hash is stored in the cloud-init snippet.
 - The Ubuntu cloud image is verified against Ubuntu's published `SHA256SUMS`.
-- The one-liner runs the script from `main` as root. To pin a version, use a release tag, e.g. `https://raw.githubusercontent.com/wesley83/proxmox-bun-vm/v1.4.0/bun-vm.sh`.
+- The one-liner runs the script from `main` as root. To pin a version, use a release tag, e.g. `https://raw.githubusercontent.com/wesley83/proxmox-bun-vm/v1.4.1/bun-vm.sh`.
 
 ---
 

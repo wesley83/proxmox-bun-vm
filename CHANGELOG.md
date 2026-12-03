@@ -7,6 +7,15 @@ tagged; their entries are reconstructed from the commit history.
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-03
+
+### Changed
+- Bun is installed from `https://bun.com/install` (the current canonical URL;
+  `bun.sh/install` still works). Verified against Bun 1.4.5.
+- Documentation reflects Proxmox VE 9.3 as the current release line and PVE 8
+  as end of life (mid-2026). PVE 7 remains best effort.
+- README no longer relies on emoji.
+
 ## [1.4.0] - 2026-12-02
 
 Hardening release based on a code review. Not yet field-tested on a live
@@ -88,5 +97,6 @@ Proxmox node; please report issues.
 ### Added
 - Initial release: cloud-init based Ubuntu VM with Bun, logging, and README.
 
-[Unreleased]: https://github.com/wesley83/proxmox-bun-vm/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/wesley83/proxmox-bun-vm/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/wesley83/proxmox-bun-vm/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/wesley83/proxmox-bun-vm/compare/v1.3.1...v1.4.0
