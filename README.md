@@ -105,11 +105,11 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/wesley83/proxmox-bun-vm/
 |---------|--------|
 | OS | Ubuntu Cloud Image |
 | User | `developer` (customizable via `--user`) |
-| Auth | Your root SSH public key (SSH); random initial password printed in script summary (console, must be changed on first login) |
+| Auth | Your root SSH public key (SSH); random initial password shown once on the terminal (never written to the log; only its hash is stored in the cloud-init snippet), must be changed on first login |
 | Network | DHCP via `vmbr0` (or first available bridge) |
 | CPU | `host` (see [Known Limitations](#-known-limitations)) |
 | Machine | `q35` |
-| QEMU Guest Agent | Installed and started inside the VM (`qemu-guest-agent`) plus host-side `--agent enabled=1,fstrim_cloned_disks=1` — used for reliable IP detection |
+| QEMU Guest Agent | Installed and started inside the VM (`qemu-guest-agent`) plus host-side `--agent enabled=1,fstrim_cloned_disks=1` — used for IP detection and for confirming the Bun install (no SSH from the host needed) |
 | Bun Install | Performed via cloud-init (`runcmd`) |
 
 SSH in using:
