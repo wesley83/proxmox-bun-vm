@@ -8,7 +8,7 @@
 # This script was created by:
 #   Wesley Faulkner
 #
-# Version: v1.3.1
+# Version: v1.4.0
 # -----------------------------------------------------------------------------
 set -euo pipefail
 
@@ -31,12 +31,11 @@ INFO()  { echo "${BLUE}[INFO]${RESET}  $*"; }
 WARN()  { echo "${YELLOW}[WARN]${RESET}  $*"; }
 ERROR() { echo "${RED}[ERROR]${RESET} $*" >&2; }
 OK()    { echo "${GREEN}[OK]${RESET}    $*"; }
-DEBUG() { [[ "$DEBUG" -eq 1 ]] && echo "${CYAN}[DEBUG]${RESET} $*"; }
 
 ############################################
 # Banner
 ############################################
-SCRIPT_VERSION="v1.3.1"
+SCRIPT_VERSION="v1.4.0"
 REPO_URL="https://github.com/wesley83/proxmox-bun-vm"
 
 printf "${GREEN}${BOLD}"
@@ -89,15 +88,12 @@ data = json.load(sys.stdin)
 # (14.04, 16.04, 18.04, 20.04, 22.04, 24.04, 26.04, ...). Non-LTS are .10.
 # Note: the API "version" field is just "24.04" — it does NOT contain "LTS".
 #
-# Future-proofing: when the next .04 (e.g. 28.04) enters "Active Development"
-# ~6 months before release, it will be flagged active=true and match this
-# filter - the cloud image will not exist yet and curl will 404. The current
-# failure mode is loud (script exits on the curl error) and the user can
-# pin with --ubuntu <codename>. If this becomes a recurring annoyance, add
-#   and s.get("status") in ("Current Stable Release", "Supported")
-# to the filter to exclude in-development series.
+# In-development series (e.g. an upcoming 28.04) are also active=true but have
+# no published cloud image yet, so only accept released series.
 lts = [s for s in data.get("entries", [])
-       if s.get("active", False) and s.get("version", "").endswith(".04")]
+       if s.get("active", False)
+       and s.get("status") in ("Current Stable Release", "Supported")
+       and s.get("version", "").endswith(".04")]
 if lts:
     def key(s):
         try:
@@ -138,25 +134,26 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -m|--memory)
       [[ "${2:-}" =~ ^[0-9]+$ ]] || { ERROR "--memory must be a positive integer (MB)"; exit 1; }
-      (( $2 >= 1 )) || { ERROR "--memory must be >= 1 (got: $2)"; exit 1; }
+      (( 10#$2 >= 1 )) || { ERROR "--memory must be >= 1 (got: $2)"; exit 1; }
       MEMORY_MB="$2"; shift 2;;
     -c|--cores)
       [[ "${2:-}" =~ ^[0-9]+$ ]] || { ERROR "--cores must be a positive integer"; exit 1; }
-      (( $2 >= 1 )) || { ERROR "--cores must be >= 1 (got: $2)"; exit 1; }
+      (( 10#$2 >= 1 )) || { ERROR "--cores must be >= 1 (got: $2)"; exit 1; }
       CORES="$2"; shift 2;;
     -d|--disk)
       [[ "${2:-}" =~ ^[0-9]+[MGK]$ ]] || { ERROR "--disk must have a suffix (e.g. 20G, 512M) — bare numbers default to MB in qm resize"; exit 1; }
       size_num="${2%[MGK]}"
-      (( size_num >= 1 )) || { ERROR "--disk must be >= 1 (got: $2)"; exit 1; }
+      (( 10#$size_num >= 1 )) || { ERROR "--disk must be >= 1 (got: $2)"; exit 1; }
       DISK_SIZE="$2"; shift 2;;
     -u|--ubuntu)
       [[ -n "${2:-}" && "${2:-}" != -* ]] || { ERROR "--ubuntu requires a codename argument"; exit 1; }
       UBUNTU_CODENAME="$2"; _UBUNTU_USER_SET=1; shift 2;;
     --user)
       [[ "${2:-}" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || { ERROR "--user must be a valid Linux username (lowercase, starts with a-z or _, max 32 chars)"; exit 1; }
+      [[ "$2" != "root" ]] || { ERROR "--user must not be 'root'"; exit 1; }
       VM_USER="$2"; shift 2;;
     --ssh-key)
-      [[ -f "${2:-}" ]] || { ERROR "--ssh-key: file '$2' not found or not a regular file"; exit 1; }
+      [[ -f "${2:-}" ]] || { ERROR "--ssh-key: file '${2:-}' not found or not a regular file"; exit 1; }
       [[ "$2" == *.pub ]] || {
         ERROR "--ssh-key: file '$2' does not end in .pub"
         ERROR "HINT: extract the public key from a private key with:"
@@ -190,7 +187,7 @@ if [[ "$(id -u)" -ne 0 ]]; then
   exit 1
 fi
 
-for cmd in qm pvesh pvesm awk curl ip qemu-img; do
+for cmd in qm pvesh pvesm awk curl ip qemu-img sha256sum openssl; do
   if ! command -v "$cmd" >/dev/null 2>&1; then
     ERROR "Required command '$cmd' not found. Are you running this on a Proxmox node?"
     exit 1
@@ -209,6 +206,9 @@ VM_NAME="bun-dev-${VM_ID}"
 LOG_FILE="/var/log/bun-vm-${VM_ID}.log"
 
 # Begin logging
+# Log may contain sensitive detail (--debug traces); keep it root-only.
+umask 077
+: > "$LOG_FILE"
 exec > >(tee -a "$LOG_FILE") 2>&1
 TEE_PID=$!
 
@@ -226,6 +226,7 @@ INFO "Snippet storage mode: ${SNIPPET_STORAGE_ID}"
 ############################################
 VM_CREATED=0
 IMG_FILE=""
+USERDATA=""
 
 cleanup() {
   local exit_code=$?
@@ -237,6 +238,10 @@ cleanup() {
       qm stop "${VM_ID}" >/dev/null 2>&1 || true
       qm destroy "${VM_ID}" --purge >/dev/null 2>&1 || true
       OK "Destroyed VM ${VM_ID}."
+    fi
+
+    if [[ -n "$USERDATA" && -f "$USERDATA" ]]; then
+      rm -f "$USERDATA" || true
     fi
 
     if [[ -n "$IMG_FILE" && -f "$IMG_FILE" ]]; then
@@ -252,37 +257,39 @@ cleanup() {
   exec >/dev/null 2>&1
   wait "${TEE_PID:-}" 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM
+# cleanup only runs from the EXIT trap; INT/TERM must actually terminate the
+# script (a trap handler that returns would let execution resume).
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 ############################################
 # Detect VM disk storage
 ############################################
 INFO "Detecting VM disk storage..."
 
-# pvesm status columns: Name(1) Type(2) Status(3) Total(4) Used(5) Available(6) %(7).
-# Format has been stable across PVE 6/7/8/9; if it ever changes we'll fall
-# through to the empty-string check below and fail with a clear error.
-if pvesm status | awk 'NR>1{print $1,$3}' | grep '^local-lvm active' >/dev/null; then
-  STORAGE="local-lvm"
-else
-  STORAGE="$(pvesm status | awk 'NR>1 && $3=="active"{print $1;exit}' || true)"
-fi
+storage_supports_disks() {
+  awk -v target="$1" '
+    /^[a-z0-9_-]+:/{split($0,a,"[ :]+"); id=a[2]; inblock=(id==target)}
+    inblock && $1=="content" && ($0 ~ /images/ || $0 ~ /rootdir/){found=1}
+    END{exit found?0:1}
+  ' /etc/pve/storage.cfg
+}
+
+# pvesm status columns: Name(1) Type(2) Status(3) ... Prefer local-lvm, else
+# the first active storage that can hold VM disks.
+STORAGE=""
+while read -r name status; do
+  [[ "$status" == "active" ]] || continue
+  if storage_supports_disks "$name"; then
+    if [[ "$name" == "local-lvm" ]]; then STORAGE="$name"; break; fi
+    [[ -n "$STORAGE" ]] || STORAGE="$name"
+  fi
+done < <(pvesm status | awk 'NR>1{print $1,$3}')
 
 if [[ -z "${STORAGE}" ]]; then
-  ERROR "Could not determine active storage for VM disks."
-  exit 1
-fi
-
-# Verify the chosen storage can hold VM disks (images or rootdir content)
-STORAGE_CONTENT="$(
-  awk -v target="${STORAGE}" '
-    /^[a-z0-9_-]+:/{split($0,a,"[ :]+"); id=a[2]; inblock=(id==target)}
-    inblock && $1=="content"{print; exit}
-  ' /etc/pve/storage.cfg
-)"
-if [[ "$STORAGE_CONTENT" != *images* && "$STORAGE_CONTENT" != *rootdir* ]]; then
-  ERROR "Storage '${STORAGE}' does not support VM disks (content: ${STORAGE_CONTENT:-none})."
-  ERROR "Enable 'Disk image' / 'Container' content on this storage, or use a storage that already has it."
+  ERROR "Could not find an active storage that supports VM disk images."
+  ERROR "Enable 'Disk image' content on a storage and retry."
   exit 1
 fi
 
@@ -491,6 +498,9 @@ OK "Loaded ${VALID_KEY_COUNT} SSH key(s) from ${SSH_KEY}"
 # closes the pipe after 8 bytes — bash versions differ on whether variable
 # assignments fully exempt command substitution from set -e with pipefail.
 RANDOM_PASSWORD="$(LC_ALL=C tr -dc 'A-HJ-Za-km-z0-9' </dev/urandom | head -c 8 || true)"
+# Only the SHA-512 crypt hash goes into the snippet; the plaintext is shown
+# once on the terminal and never written to the log or the snippet.
+PASSWORD_HASH="$(printf '%s' "$RANDOM_PASSWORD" | openssl passwd -6 -stdin)"
 
 ############################################
 # Download Ubuntu cloud image
@@ -503,6 +513,20 @@ IMG_FILE="$(mktemp /tmp/ubuntu-cloudimg-XXXXXX.img)"
 INFO "Downloading cloud image:"
 INFO "  $IMG_URL"
 curl -fsSL "$IMG_URL" -o "$IMG_FILE" || { ERROR "Download failed: $IMG_URL"; rm -f "$IMG_FILE"; exit 1; }
+
+INFO "Verifying image checksum (SHA256SUMS from Ubuntu)..."
+IMG_NAME="${UBUNTU_CODENAME}-server-cloudimg-amd64.img"
+SUMS="$(curl -fsSL --max-time 30 "https://cloud-images.ubuntu.com/${UBUNTU_CODENAME}/current/SHA256SUMS" || true)"
+EXPECTED_SHA="$(printf '%s\n' "$SUMS" | awk -v f="*${IMG_NAME}" '$2==f{print $1;exit}')"
+if [[ -z "$EXPECTED_SHA" ]]; then
+  ERROR "Could not obtain a SHA256 checksum for ${IMG_NAME}."
+  exit 1
+fi
+ACTUAL_SHA="$(sha256sum "$IMG_FILE" | awk '{print $1}')"
+if [[ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
+  ERROR "Checksum mismatch for ${IMG_NAME} (expected ${EXPECTED_SHA}, got ${ACTUAL_SHA})."
+  exit 1
+fi
 
 INFO "Verifying image integrity..."
 if ! qemu-img check "$IMG_FILE" >/dev/null 2>&1; then
@@ -541,8 +565,16 @@ INFO "Importing disk into ${STORAGE}..."
 
 qm importdisk "$VM_ID" "$IMG_FILE" "$STORAGE"
 
-DISK_REF="${STORAGE}:vm-${VM_ID}-disk-0"
+# The volume name differs by storage type (vm-N-disk-0 on LVM/ZFS,
+# vm-N/vm-N-disk-0.raw on dir storage), so read it back from the VM config
+# where the import left it as an unused disk.
+DISK_REF="$(qm config "$VM_ID" | awk -F': ' '/^unused0:/{print $2; exit}')"
+if [[ -z "$DISK_REF" ]]; then
+  ERROR "Imported disk not found in VM config (no unused0 entry)."
+  exit 1
+fi
 qm set "$VM_ID" --scsi0 "${DISK_REF},iothread=1" --boot order=scsi0
+qm set "$VM_ID" --delete unused0 >/dev/null 2>&1 || true
 
 OK "Disk attached."
 
@@ -566,6 +598,7 @@ qm set "$VM_ID" --ipconfig0 "ip=dhcp"
 mkdir -p "$SNIPPET_DIR"
 USERDATA="${SNIPPET_DIR}/bun-${VM_ID}.yaml"
 
+( umask 077; : > "$USERDATA" )
 cat > "$USERDATA" <<EOF
 #cloud-config
 users:
@@ -577,8 +610,10 @@ ${SSH_KEYS_YAML}
 
 chpasswd:
   expire: True
-  list:
-    - ${VM_USER}:${RANDOM_PASSWORD}
+  users:
+    - name: ${VM_USER}
+      type: hash
+      password: '${PASSWORD_HASH}'
 
 packages:
   - curl
@@ -623,56 +658,27 @@ qm start "$VM_ID"
 OK "VM started."
 
 ############################################
-# Auto-detect VM IP
+# Wait for guest agent, IP, and Bun install
 ############################################
-INFO "Attempting to detect VM IP..."
+# Everything here goes through the QEMU Guest Agent: it needs no SSH identity
+# and works even though the initial password is expired (sshd refuses
+# non-interactive commands in that state).
+INFO "Waiting for the guest agent, then for cloud-init and Bun install (max 5 min)..."
 
-TAP="tap${VM_ID}i0"
 VM_IP=""
-
-# Resolve the VM's MAC from its config so we can pick the right neighbor
-# out of the bridge's table. Without this, head -n1 would race against the
-# gateway and any sibling VMs on the same bridge.
 VM_MAC="$(
   qm config "$VM_ID" 2>/dev/null | \
     awk '/^net0:/{n=split($0,a,/[=, ]+/); for(i=1;i<=n;i++)if(a[i] ~ /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/){print toupper(a[i]);exit}}'
 )"
-INFO "VM MAC: ${VM_MAC:-unknown}"
 
-# Try for up to 2 minutes (24 * 5s). The tap interface only appears after
-# the VM has begun booting, so the early iterations are expected no-ops.
-for _ in {1..24}; do
-  if ip link show "$TAP" >/dev/null 2>&1; then
-    # Fast path: ARP neighbor table (works within seconds of DHCP lease)
-    if [[ -n "$VM_MAC" ]]; then
-      VM_IP="$(ip -4 neigh show dev "$TAP" | \
-        awk -v mac="$VM_MAC" 'tolower($5) == tolower(mac) {print $1; exit}')" || true
-    fi
-    if [[ -z "$VM_IP" ]]; then
-      VM_IP="$(ip -4 neigh show dev "$TAP" | awk 'NR==1{print $1}' || true)"
-    fi
-    # ARP fallback: search the full table by MAC (works when the entry
-    # hasn't yet been associated with the tap interface).
-    if [[ -z "$VM_IP" ]] && [[ -n "$VM_MAC" ]]; then
-      VM_IP="$(ip -4 neigh show | awk -v mac="$VM_MAC" 'tolower($0) ~ tolower(mac) {print $1; exit}' || true)"
-    fi
-
-    # Diagnostic: log what we found each iteration
-    if [[ -z "$VM_IP" ]]; then
-      NEIGH_OUTPUT="$(ip -4 neigh show dev "$TAP" 2>&1)"
-      INFO "tap $TAP up; no IP yet (neigh: ${NEIGH_OUTPUT:-empty})"
-    fi
-
-    # Reliable path: QEMU Guest Agent. Works when ARP is stale or the bridge
-    # is busy. Queries the IP directly from inside the VM. Only available
-    # once qemu-guest-agent is installed and running (via cloud-init).
-    if [[ -z "$VM_IP" ]] && command -v python3 >/dev/null 2>&1; then
-      VM_IP="$(
-        qm guest cmd "$VM_ID" network-get-interfaces 2>/dev/null | \
-          python3 -c '
+detect_ip() {
+  local ip=""
+  if command -v python3 >/dev/null 2>&1; then
+    ip="$(
+      qm guest cmd "$VM_ID" network-get-interfaces 2>/dev/null | python3 -c '
 import json, sys
 for iface in json.load(sys.stdin):
-    if iface.get("name") in ("lo",):
+    if iface.get("name") == "lo":
         continue
     for addr in iface.get("ip-addresses", []):
         if addr.get("ip-address-type") == "ipv4":
@@ -680,61 +686,48 @@ for iface in json.load(sys.stdin):
             sys.exit(0)
 sys.exit(1)
 ' 2>/dev/null
-      )" || true
-      if [[ -n "$VM_IP" ]]; then
-        INFO "QGA returned IP: ${VM_IP}"
-      fi
-    fi
-
-    [[ -n "$VM_IP" ]] && break
+    )" || true
   fi
+  # Fallback: the bridge's neighbour table, matched by the VM's MAC.
+  if [[ -z "$ip" && -n "$VM_MAC" ]]; then
+    ip="$(ip -4 neigh show dev "$BRIDGE" 2>/dev/null | \
+      awk -v mac="$VM_MAC" 'tolower($0) ~ tolower(mac) {print $1; exit}')" || true
+  fi
+  printf '%s' "$ip"
+}
+
+BUN_STATE="PENDING"
+for _ in {1..60}; do
+  [[ -n "$VM_IP" ]] || VM_IP="$(detect_ip)"
+  OUT="$(qm guest exec "$VM_ID" --timeout 10 -- /bin/sh -c \
+    'if [ -f /var/log/bun-install.ok ]; then echo BUN_OK; elif [ -f /var/log/bun-install.fail ]; then echo BUN_FAIL; else echo BUN_PENDING; fi' \
+    2>/dev/null || true)"
+  case "$OUT" in
+    *BUN_OK*)   BUN_STATE="OK";   break;;
+    *BUN_FAIL*) BUN_STATE="FAIL"; break;;
+  esac
   sleep 5
 done
+[[ -n "$VM_IP" ]] || VM_IP="$(detect_ip)"
 
 if [[ -n "$VM_IP" ]]; then
   OK "Detected VM IP: ${VM_IP}"
-
-  # Wait for cloud-init + Bun install to finish (max 5 min)
-  INFO "Waiting for cloud-init and Bun install to complete..."
-  BUN_READY=0
-  for _ in {1..60}; do
-    # First check if cloud-init has finished its runcmd phase
-    if ssh -o StrictHostKeyChecking=no -o ConnectTimeout=3 -o BatchMode=yes \
-       "${VM_USER}@${VM_IP}" 'test -f /var/log/bun-install.ok -o -f /var/log/bun-install.fail' >/dev/null 2>&1; then
-      if ssh -o StrictHostKeyChecking=no -o ConnectTimeout=3 -o BatchMode=yes \
-         "${VM_USER}@${VM_IP}" 'test -f /var/log/bun-install.ok' >/dev/null 2>&1; then
-        OK "Bun is installed and reachable via SSH."
-        BUN_READY=1
-      else
-        WARN "Bun installation failed. Check inside the VM:"
-        WARN "  cat /var/log/bun-install.fail"
-        WARN "  cat /var/log/bun-install-err.log"
-        WARN "  cat /var/log/cloud-init-output.log | tail -n 50"
-        BUN_READY=1
-      fi
-      break
-    fi
-    sleep 5
-  done
-  if [[ "$BUN_READY" -ne 1 ]]; then
-    WARN "Bun did not become ready within 5 minutes."
-    WARN "This means cloud-init's runcmd is still pending or the VM is"
-    WARN "still booting. Check inside the VM after cloud-init finishes:"
-    WARN "  ssh ${VM_USER}@${VM_IP} 'tail -n 50 /var/log/cloud-init-output.log'"
-    WARN "  ssh ${VM_USER}@${VM_IP} 'cat /var/log/bun-install.ok /var/log/bun-install.fail 2>/dev/null || echo no status file found'"
-  fi
 else
-  WARN "Could not determine VM IP automatically (tapped ${TAP} for up to 2 minutes)."
-  INFO "Diagnostics:"
-  INFO "  tap interface: $(ip link show "$TAP" 2>&1 || echo 'not found')"
-  INFO "  neigh table:  $(ip -4 neigh show dev "$TAP" 2>&1 || echo 'not found')"
-  INFO "  VM config:    $(qm config "$VM_ID" 2>&1 | grep -o 'net0[^,]*' || echo 'not found')"
-  WARN "Find it via the VM console: 'ip a' — or check your router's DHCP leases."
-  WARN "Once connected, verify Bun:"
-  WARN "  ssh ${VM_USER}@<vm-ip> '~/.bun/bin/bun --version'"
-  WARN "If Bun is missing, check cloud-init's log inside the VM:"
-  WARN "  sudo tail -50 /var/log/cloud-init-output.log"
+  WARN "Could not determine the VM IP automatically."
+  WARN "Find it via the VM console ('ip a') or your router's DHCP leases."
 fi
+
+case "$BUN_STATE" in
+  OK)
+    OK "Bun is installed.";;
+  FAIL)
+    WARN "Bun installation FAILED. Check inside the VM:"
+    WARN "  cat /var/log/bun-install-err.log"
+    WARN "  tail -n 50 /var/log/cloud-init-output.log";;
+  *)
+    WARN "Bun install status unknown after 5 minutes (guest agent not responding or cloud-init still running)."
+    WARN "Check inside the VM: ls /var/log/bun-install.*; tail -n 50 /var/log/cloud-init-output.log";;
+esac
 
 ############################################
 # Cleanup image
@@ -749,7 +742,11 @@ rm -f "$IMG_FILE" || true
 # returns. The cleanup function checks exit_code and only destroys the VM
 # on failure.
 
-OK "Bun VM created successfully!"
+if [[ "$BUN_STATE" == "OK" ]]; then
+  OK "Bun VM created successfully!"
+else
+  WARN "VM created, but Bun is NOT confirmed installed (see warnings above)."
+fi
 
 echo
 echo "=============================================="
@@ -762,7 +759,10 @@ echo " Snippets    : ${SNIPPET_STORAGE_ID}"
 echo " Bridge      : ${BRIDGE}"
 echo " Log file    : ${LOG_FILE}"
 [[ -n "${VM_IP}" ]] && echo " VM IP       : ${VM_IP}"
-echo " Console login : ${VM_USER} / ${RANDOM_PASSWORD}  (change on first login)"
+echo " Bun install : ${BUN_STATE}"
+# Password goes to the terminal only, never the log file.
+{ echo " Console login : ${VM_USER} / ${RANDOM_PASSWORD}  (change on first login)"; } >/dev/tty 2>/dev/null || \
+  echo " Console login : ${VM_USER} / (no tty: set one with 'qm guest passwd ${VM_ID} ${VM_USER}')"
 echo "=============================================="
 echo
 echo "SSH into your VM, then verify Bun:"
