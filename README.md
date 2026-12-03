@@ -43,7 +43,8 @@ The script will:
 - 🧠 **Auto-detects storage**, network bridge, available VMID  
 - 🔑 **Injects your SSH key** from `/root/.ssh`  
 - 📦 **Cloud-init provisioning** (user, packages, Bun install)  
-- 🖥️ **Auto IP detection** for quick SSH access  
+- 🖥️ **Auto IP detection** (via the QEMU Guest Agent) for quick SSH access  
+- 🔒 **Verified image** (SHA256 check) and **hashed password** in cloud-init  
 - 🧹 **Cleanup and rollback** on error  
 - 🎨 **Beautiful CLI banner** with version + repo link  
 - 📝 Logs everything to: `/var/log/bun-vm-<VMID>.log`  
@@ -55,9 +56,10 @@ The script will:
 | Requirement | Description |
 |------------|-------------|
 | Proxmox VE 7/8/9 | Runs directly on a node (not inside a VM) — see [Supported Proxmox VE Versions](#-supported-proxmox-ve-versions) below |
-| `local` storage | Must have **Snippets** enabled *(once only)* |
+| Snippet storage | A storage (usually `local`) with **Snippets** enabled *(once only)* |
 | SSH key | Must exist in `/root/.ssh/id_ed25519.pub` or `id_rsa.pub` (or any `.pub` file with one key per line) |
-| `curl`, `python3`, `qemu-img` | Pre-installed on Proxmox; verified by the script (`python3` has a graceful fallback) |
+| `curl`, `qemu-img`, `sha256sum`, `openssl` | Pre-installed on Proxmox; verified by the script |
+| `python3` | Optional; used for Guest Agent IP parsing and LTS auto-detection (both have fallbacks) |
 
 ### Supported Proxmox VE Versions
 
@@ -85,10 +87,10 @@ You can customize the VM with flags:
 | `-m`, `--memory <MB>` | VM RAM (positive integer, ≥ 1) | `4096` |
 | `-c`, `--cores <N>` | CPU cores (positive integer, ≥ 1) | `2` |
 | `-d`, `--disk <SIZE>` | Disk size with suffix (e.g. `20G`, `512M`; numeric part ≥ 1) | `20G` |
-| `-u`, `--ubuntu <codename>` | Ubuntu version (`noble`, `jammy`, etc.) | latest active LTS (auto-detected; falls back to `noble`) |
+| `-u`, `--ubuntu <codename>` | Ubuntu version (`noble`, `jammy`, etc.) | latest released LTS (auto-detected; falls back to `noble`) |
 | `--user <name>` | VM username (lowercase, must start with a–z or `_`, ≤ 32 chars) | `developer` |
 | `--ssh-key <path>` | SSH public key file to embed in cloud-init (must end in `.pub`; one key per line, multiple keys supported) | `/root/.ssh/id_ed25519.pub` (or `id_rsa.pub`) |
-| `--debug` | Enable bash debug tracing (`set -x`) — verbose logs to `/var/log/bun-vm-<VMID>.log` | off |
+| `--debug` | Enable bash debug tracing (`set -x`) — verbose logs to `/var/log/bun-vm-<VMID>.log` (root-only; may contain sensitive values, so don't share it unredacted) | off |
 | `-h`, `--help` | Show help menu and exit | — |
 
 ### Example:
@@ -166,25 +168,21 @@ Enable snippets:
 ### ❗ "Could not detect VM IP"
 The script tries two methods in parallel:
 
-1. **ARP neighbor table** on the tap interface (fast, works within seconds of DHCP lease)
-2. **QEMU Guest Agent** (`qm guest cmd <vmid> network-get-interfaces`) — queries the IP directly from inside the VM (reliable, but only after `qemu-guest-agent` is installed and running)
+1. **QEMU Guest Agent** (`qm guest cmd <vmid> network-get-interfaces`) — queries the IP directly from inside the VM (needs `qemu-guest-agent` installed and running, and `python3` on the node)
+2. **Bridge neighbor table** — looks up the VM's MAC on the host bridge (`ip neigh show dev <bridge>`) as a fallback
 
-Both are polled for **up to 2 minutes** (24 attempts × 5s). If the timer expires:
+Both are polled for **up to 5 minutes** (60 attempts × 5s), together with the Bun install check. If the timer expires:
 
-- Check the script log: `cat /var/log/bun-vm-<VMID>.log | grep -E "VM MAC|neigh:|Diagnostics"` — this shows the detected MAC, what `ip neigh` returned each iteration, and a final diagnostic dump.
-- Verify the guest agent is running inside the VM: `systemctl status qemu-guest-agent`
+- Verify the guest agent responds from the node: `qm guest cmd <VMID> ping`, then inside the VM: `systemctl status qemu-guest-agent`
 - Open the VM console and run `ip a`, or check your DHCP leases.
 
-If IP detection succeeds but the **detected IP is wrong** (e.g., you get the
-gateway or a sibling VM), the script's MAC filter didn't match. The fallback
-takes the first neighbor, which is best-effort. Always sanity-check the IP
-before assuming the VM is reachable.
+The script also checks the Bun install through the guest agent. The summary shows `Bun install : OK`, `FAIL` or `PENDING`; `PENDING` means the agent never answered or cloud-init was still running, not necessarily that Bun is missing.
 
 ### ❗ "Permission denied (publickey)" on SSH
 The VM was created but your key isn't accepted. This means cloud-init either
 didn't finish, or the custom `user-data` didn't ship your key. Inside the VM
 console (Proxmox GUI → VM → Console) log in as `<username>` (default: `developer`) with the initial
-password printed in the script's summary (you'll be forced to change it), then
+password shown at the end of the script run (you'll be forced to change it), then
 run:
 
 ```bash
@@ -218,7 +216,9 @@ If something goes wrong, the script automatically:
 
 - Stops the VM  
 - Removes it  
-- Deletes temporary images  
+- Deletes temporary images and the cloud-init snippet  
+
+This also happens if you interrupt the script with Ctrl-C.
 
 Check the log file:
 
@@ -263,15 +263,8 @@ network, API down), it falls back to the hard-coded `noble` (24.04 LTS).
 Pin a specific codename with `--ubuntu` to bypass auto-detection — useful in
 air-gapped environments or when you want a non-LTS release.
 
-**In-development LTS risk:** once the next even-year `.04` (e.g. 28.04)
-enters *Active Development* — roughly 6 months before its release —
-Launchpad flags it as `active=true`, so the auto-detector will pick it.
-The corresponding cloud image doesn't exist yet, and the script will
-fail with a clear 404 from `curl`. The hard-coded fallback (`noble`)
-still works, and you can pin to any specific release with
-`--ubuntu jammy`, `--ubuntu noble`, etc. The script ships unfixed on
-this point because the failure is loud and the workaround is one flag
-away; the filter location is marked with a comment in `bun-vm.sh`.
+Only released series (Launchpad status *Current Stable Release* or *Supported*)
+are considered, so an in-development LTS is never picked automatically.
 
 ### 🧹 No automatic VM teardown
 
@@ -309,7 +302,8 @@ qm reboot <VMID>              # Reboot
 qm terminal <VMID>            # Serial console — login as <username> with the printed password
                              # (<username> is `developer` by default, or whatever you passed to --user)
                              # Press Ctrl+O to exit the serial terminal
-ssh <username>@<vm-ip>         # SSH key auth (no password needed)
+ssh <username>@<vm-ip>         # SSH key auth (the initial password is expired, so
+                             # an interactive login may ask you to change it first)
 
 # Inspection
 qm config <VMID>              # Full VM configuration
@@ -340,6 +334,20 @@ For debugging a failed run, re-run the script with `--debug` to get
 ```bash
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/wesley83/proxmox-bun-vm/main/bun-vm.sh)" -- --debug
 ```
+
+---
+
+## 🔐 Security Notes
+
+- The initial console password is printed once to your terminal; only its SHA-512 hash is stored in the cloud-init snippet.
+- The Ubuntu cloud image is verified against Ubuntu's published `SHA256SUMS`.
+- The one-liner runs the script from `main` as root. To pin a version, use a release tag, e.g. `https://raw.githubusercontent.com/wesley83/proxmox-bun-vm/v1.4.0/bun-vm.sh`.
+
+---
+
+## 📝 Changelog
+
+See [CHANGELOG.md](./CHANGELOG.md) and the [GitHub releases](https://github.com/wesley83/proxmox-bun-vm/releases).
 
 ---
 
